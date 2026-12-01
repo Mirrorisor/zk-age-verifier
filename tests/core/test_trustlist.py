@@ -361,7 +361,6 @@ class _ClockAt:
 
     @staticmethod
     def fromisoformat(text: str) -> datetime:
-        # The fork's NextUpdate check parses the list's date through the same name.
         return datetime.fromisoformat(text)
 
 
@@ -642,26 +641,24 @@ def test_recognised_at_national_level_counts_as_active(tmp_path: Path) -> None:
     assert load_anchors([TrustSource(etsi_xml=str(listing))]).resolve(anchor)
 
 
-def test_unpinned_etsi_list_logs_its_digest(tmp_path: Path) -> None:
+def test_an_unsigned_etsi_list_logs_its_digest(tmp_path: Path) -> None:
     listing = tmp_path / "tsl.xml"
     data = _etsi_xml(_self_signed())
     listing.write_bytes(data)
     with capture_logs() as logs:
         load_anchors([TrustSource(etsi_xml=str(listing))])
-    (event,) = [entry for entry in logs if entry["event"] == "etsi_xml_not_pinned"]
+    (event,) = [entry for entry in logs if entry["event"] == "etsi_xml_signature_not_checked"]
     assert event["sha256"] == hashlib.sha256(data).hexdigest()
 
 
-def test_pinned_etsi_list_with_matching_digest_loads_silently(tmp_path: Path) -> None:
+def test_pinned_etsi_list_with_matching_digest_loads(tmp_path: Path) -> None:
     anchor = _self_signed()
     listing = tmp_path / "tsl.xml"
     data = _etsi_xml(anchor)
     listing.write_bytes(data)
     pin = hashlib.sha256(data).hexdigest().upper()  # hex case does not matter
-    with capture_logs() as logs:
-        anchors = load_anchors([TrustSource(etsi_xml=str(listing), etsi_xml_sha256=pin)])
+    anchors = load_anchors([TrustSource(etsi_xml=str(listing), etsi_xml_sha256=pin)])
     assert anchors.resolve(anchor)
-    assert not [entry for entry in logs if entry["event"] == "etsi_xml_not_pinned"]
 
 
 def test_pinned_etsi_list_with_a_different_digest_is_refused(tmp_path: Path) -> None:
@@ -683,71 +680,28 @@ def test_etsi_xml_http_url_rejected() -> None:
         load_anchors([TrustSource(etsi_xml="http://tsl.example.org/list.xml")])
 
 
-def _list_file(tmp_path: Path, next_update: str | None) -> TrustSource:
-    listing = tmp_path / "tsl.xml"
-    listing.write_bytes(_etsi_xml(_self_signed(), next_update=next_update))
-    return TrustSource(etsi_xml=str(listing))
-
-
-@pytest.mark.parametrize(
-    "stamp", ["2999-01-01T00:00:00Z", "2999-01-01T00:00:00+02:00", "2999-01-01T00:00:00"]
-)
-def test_a_list_before_its_next_update_loads(tmp_path: Path, stamp: str) -> None:
-    with capture_logs() as logs:
-        load_anchors([_list_file(tmp_path, f"<dateTime>{stamp}</dateTime>")])
-    assert not [entry for entry in logs if entry["event"] == "etsi_xml_no_next_update"]
-
-
-def test_a_list_past_its_next_update_is_refused(tmp_path: Path) -> None:
-    source = _list_file(tmp_path, "<dateTime>2000-01-01T00:00:00Z</dateTime>")
-    with pytest.raises(ConfigError, match="expired"):
-        load_anchors([source])
-
-
-def test_a_next_update_that_is_not_a_date_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="not a date and time"):
-        load_anchors([_list_file(tmp_path, "<dateTime>soon</dateTime>")])
-
-
-@pytest.mark.parametrize("next_update", [None, "", "<dateTime>  </dateTime>"])
-def test_a_list_without_a_usable_next_update_loads_with_a_warning(
-    tmp_path: Path, next_update: str | None
-) -> None:
-    with capture_logs() as logs:
-        load_anchors([_list_file(tmp_path, next_update)])
-    assert [entry for entry in logs if entry["event"] == "etsi_xml_no_next_update"]
-
-
-def _at_capture_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the clock to the day the real lists were captured, before their NextUpdate."""
-    monkeypatch.setattr(trustlist, "datetime", _ClockAt(datetime(2026, 11, 15, tzinfo=UTC)))
-
-
-# The real EU Age Verification Trusted Lists (#76): only certificates of services whose
-# status is "recognized" are loaded; not the deprecated service, the pointers to other
-# lists, nor the list's own signer.
-def test_production_recognized_service_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    _at_capture_day(monkeypatch)
+@pytest.mark.usefixtures("capture_day")
+def test_production_recognized_service_loaded() -> None:
     anchors = load_anchors([TrustSource(etsi_xml=str(AV_TL_PRODUCTION_XML))])
     loaded = {anchor.fingerprint(hashes.SHA256()).hex() for anchor in anchors.anchors}
     assert loaded == set(AV_TL_PRODUCTION_RECOGNIZED)
 
 
-def test_acceptance_recognized_services_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    _at_capture_day(monkeypatch)
+@pytest.mark.usefixtures("capture_day")
+def test_acceptance_recognized_services_loaded() -> None:
     anchors = load_anchors([TrustSource(etsi_xml=str(AV_TL_ACCEPTANCE_XML))])
     assert len(anchors.anchors) == AV_TL_ACCEPTANCE_RECOGNIZED_COUNT
 
 
-def test_acceptance_deprecated_service_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    _at_capture_day(monkeypatch)
+@pytest.mark.usefixtures("capture_day")
+def test_acceptance_deprecated_service_absent() -> None:
     anchors = load_anchors([TrustSource(etsi_xml=str(AV_TL_ACCEPTANCE_XML))])
     loaded = {anchor.fingerprint(hashes.SHA256()).hex() for anchor in anchors.anchors}
     assert AV_TL_ACCEPTANCE_DEPRECATED not in loaded
 
 
-def test_acceptance_list_signer_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    _at_capture_day(monkeypatch)
+@pytest.mark.usefixtures("capture_day")
+def test_acceptance_list_signer_absent() -> None:
     anchors = load_anchors([TrustSource(etsi_xml=str(AV_TL_ACCEPTANCE_XML))])
     loaded = {anchor.fingerprint(hashes.SHA256()).hex() for anchor in anchors.anchors}
     assert AV_TL_ACCEPTANCE_LIST_SIGNER not in loaded

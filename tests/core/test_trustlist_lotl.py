@@ -311,3 +311,17 @@ def test_a_national_list_that_cannot_be_fetched_stops_startup_cleanly(
 def test_a_missing_list_file_stops_startup_cleanly(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="cannot read trust list"):
         load_anchors([TrustSource(etsi_xml=str(tmp_path / "missing.xml"))])
+
+
+@pytest.mark.parametrize("content", [None, b"not a certificate"])
+def test_an_unreadable_lotl_signer_is_refused(tmp_path: Path, content: bytes | None) -> None:
+    signer = tmp_path / "lotl-signer.pem"
+    if content is not None:
+        signer.write_bytes(content)
+    source = TrustSource(
+        etsi_lotl=str(tmp_path / "lotl.xml"),
+        etsi_lotl_signer=str(signer),
+        etsi_lotl_territories=["EE"],
+    )
+    with pytest.raises(ConfigError, match="cannot read list signer certificate"):
+        load_anchors([source])

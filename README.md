@@ -12,10 +12,11 @@ and unstable.
 > (Apache-2.0, copyright Nathan Schepers), kept so that
 > [Mirrorisor/age-gate](https://github.com/Mirrorisor/age-gate) can run a version it controls.
 > Upstream has since taken the refused-certificate log line (#77, in 0.5.0) and the
-> active-service trust-list loader (#78); this fork is merged with both. Still fork-only:
-> the refused certificate as `der_base64` and `--check-cert`; `etsi_xml_signer` (signed
-> lists), `NextUpdate` checks, `etsi_lotl` (the EU list of trusted lists) and
-> `etsi_xml_sha256`; `vical` issuer lists (ISO/IEC 18013-5 Annex C) and `--check-vical`;
+> active-service trust-list loader (#78), then age-attestation services only (#88), the
+> issuing anchor's validity (#92) and signed lists with `NextUpdate` checks
+> (`etsi_xml_signers`, #94); this fork is merged with all of them. Still fork-only: the
+> refused certificate as `der_base64` and `--check-cert`; `etsi_lotl` (the EU list of
+> trusted lists) and `etsi_xml_sha256`; `vical` issuer lists (ISO/IEC 18013-5 Annex C) and `--check-vical`;
 > several credential kinds in one service with the holder choosing (`eu-av`, `iso-mdl`,
 > `photo-id`, `google-id-pass`);
 > and a test that pins the clock for the expired real test certificate.
@@ -131,18 +132,20 @@ or `vical`:
   Verification Trusted List). Active statuses are `granted` and `recognisedatnationallevel`
   (ETSI TS 119 612) and `recognized` (EU Age Verification Trusted List). A service of any
   other type or status is skipped and logged as `etsi_service_skipped` with its service type
-  and status. The signer's certificate and the certificates of past service versions are not
-  anchors. Protect the
-  list in either or both of two ways:
-  - `etsi_xml_signer` — a PEM file holding the certificate that signs the list. The list's
-    XML signature must then verify against exactly that certificate, and the anchors are read
-    only from the signed content. A missing, wrong or broken signature stops startup.
-  - `etsi_xml_sha256` — the SHA-256 of the file you reviewed, in hex. Any other content is
-    refused.
-
-  With neither, the service logs an `etsi_xml_not_pinned` warning that shows the digest.
-  Whatever else you set, a list whose own `NextUpdate` time has passed is refused; a list
-  with no usable `NextUpdate` loads with an `etsi_xml_no_next_update` warning.
+  and status. A list whose `NextUpdate` has passed is refused; one without a `NextUpdate`
+  loads with an `etsi_xml_no_next_update` warning.
+  - `etsi_xml_signers` (optional) — a PEM file, or a directory of `*.pem` files, holding
+    the certificates authorised to sign the list. The list's XML signature must then verify
+    against one of them, and anchors are read only from the signed content; otherwise
+    startup stops. For the EU Age Verification Trusted List these are the EU/EEA list of
+    trusted lists (LOTL) signing certificates, which the list also names in its
+    `PointersToOtherTSL`. Get them from a source you trust rather than from the list itself.
+    The acceptance (test) list is signed by a certificate outside that set, so a deployment
+    that tests against it names that certificate. Without `etsi_xml_signers` the signature
+    is not checked and `etsi_xml_signature_not_checked` is logged.
+  - `etsi_xml_sha256` (optional, fork only) — the SHA-256 of the file you reviewed, in hex.
+    Any other content is refused. The `etsi_xml_signature_not_checked` warning shows the
+    digest to pin.
 - `etsi_lotl` — a signed ETSI list of trusted lists (path or URL), such as the EU's
   `https://ec.europa.eu/tools/lotl/eu-lotl.xml`. It needs two more keys:
   - `etsi_lotl_signer` — a PEM file holding the certificate that signs the list of trusted
@@ -269,7 +272,7 @@ You should not rely on this code.
 - The session store is in-process.
 - The proof is verified against an empty device-namespace map; the ZK response format carries
   no field holding the map the wallet signed.
-- The signature of an `etsi_xml` trusted list is verified only when `etsi_xml_signer` is set.
+- The signature of an `etsi_xml` trusted list is verified only when `etsi_xml_signers` is set.
 - Log output at info level can contain text supplied by the presenter.
 
 ## License

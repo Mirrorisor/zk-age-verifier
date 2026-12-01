@@ -7,10 +7,11 @@ key coordinates are returned, the only value the trust layer feeds the proof
 check. The credential's own issuer signature is validated inside the ZK proof.
 This module only decides which issuer key the proof is allowed to satisfy.
 
-ETSI list handling extracts certificates from the XML. TSL semantics beyond the
-service status and the list's NextUpdate time are out of scope. An ETSI source is
-trusted by its pinned digest, by a checked signature from one named signer certificate,
-or both; with neither, the service logs a warning.
+An ETSI list is refused once its NextUpdate has passed. Its XML signature is checked
+when the source names the certificates authorised to sign it (``etsi_xml_signers``);
+the anchors are then read only from the signed content. The fork can also pin the
+file's SHA-256 (``etsi_xml_sha256``). With neither, an ETSI source is trusted by its
+path or URL alone, and a warning says so.
 """
 
 import base64
@@ -344,7 +345,7 @@ def load_anchors(sources: list[TrustSource]) -> AnchorSet:
         else:
             anchors.extend(
                 _load_etsi_xml(
-                    cast(str, source.etsi_xml), source.etsi_xml_sha256, source.etsi_xml_signer
+                    cast(str, source.etsi_xml), source.etsi_xml_sha256, source.etsi_xml_signers
                 )
             )
     if not anchors:
@@ -377,37 +378,36 @@ _AGE_ATTESTATION_SERVICE_TYPE = (
 
 
 def _load_etsi_xml(
-    location: str, pinned_sha256: str | None = None, signer: str | None = None
+    location: str, pinned_sha256: str | None = None, signers: str | None = None
 ) -> list[x509.Certificate]:
     """Load the certificates of active age-attestation services from an ETSI list at a path or URL.
 
     Pin the file's SHA-256 with ``pinned_sha256`` to make sure it is the file the operator
-    reviewed. Name the list's signer certificate with ``signer`` (a PEM file) to require a
-    valid XML signature from exactly that certificate; the anchors are then read from the
-    signed bytes, never from the downloaded file.
+    reviewed. With ``signers`` (a PEM file or a directory of ``*.pem`` files), the list's XML
+    signature must verify against one of those certificates, and the anchors are read from
+    the signed content only. Without it the signature is not checked and
+    ``etsi_xml_signature_not_checked`` is logged. Either way a list whose ``NextUpdate`` has
+    passed is refused.
 
     Raises:
         ConfigError: The location is an ``http`` URL. A trust list fetched
             over plain http can be replaced in transit, so only ``https``
             URLs and local file paths are accepted. Also raised when
-            ``pinned_sha256`` is given and the list's SHA-256 differs, and when
-            ``signer`` is given and the list's signature does not verify.
+            ``pinned_sha256`` is given and the list's SHA-256 differs, when the signer
+            certificates cannot be read or the signature does not verify against any of
+            them, or when the list is past its ``NextUpdate``.
     """
     data = _fetch(location)
     digest = hashlib.sha256(data).hexdigest()
-    if pinned_sha256 is not None:
-        if digest != pinned_sha256.lower():
-            raise ConfigError(
-                f"trust list {location} has SHA-256 {digest}, "
-                f"not the pinned {pinned_sha256.lower()}"
-            )
-    elif signer is None:
-        log.warning("etsi_xml_not_pinned", location=location, sha256=digest)
-    root = (
-        ElementTree.fromstring(data)
-        if signer is None
-        else _verified_list(data, [_read_signer(signer)], location)
-    )
+    if pinned_sha256 is not None and digest != pinned_sha256.lower():
+        raise ConfigError(
+            f"trust list {location} has SHA-256 {digest}, not the pinned {pinned_sha256.lower()}"
+        )
+    if signers is None:
+        log.warning("etsi_xml_signature_not_checked", location=location, sha256=digest)
+        root = ElementTree.fromstring(data)
+    else:
+        root = _verified_list(data, _read_signers(signers), location)
     _check_next_update(root, location)
     return _service_anchors(root)
 
@@ -463,6 +463,21 @@ def _service_anchors(root: ElementTree.Element) -> list[x509.Certificate]:
 # properties. More than a handful is not a real list.
 _MAX_SIGNATURE_REFERENCES = 5
 _LIST_ROOT = "TrustServiceStatusList"
+
+
+def _read_signers(location: str) -> list[x509.Certificate]:
+    """Read the certificates authorised to sign a list, from a PEM file or directory.
+
+    Raises:
+        ConfigError: The file or directory cannot be read, or holds no PEM certificate.
+    """
+    try:
+        signers = _load_pem(location)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read list signer certificates {location}: {exc}") from exc
+    if not signers:
+        raise ConfigError(f"list signer certificates {location} hold no certificate")
+    return signers
 
 
 def _children(element: ElementTree.Element, name: str) -> list[ElementTree.Element]:

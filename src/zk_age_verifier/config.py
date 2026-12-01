@@ -122,10 +122,7 @@ class TrustSource(BaseModel):
     # SHA-256 (hex) of the exact list file the operator reviewed. When set, a list
     # with any other content is refused at startup.
     etsi_xml_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
-    # PEM file holding the certificate that signs the list. When set, the list's XML
-    # signature must verify against exactly this certificate, and only the signed content
-    # is read.
-    etsi_xml_signer: str | None = None
+    etsi_xml_signers: str | None = None
     # A signed ETSI list of trusted lists (path or URL). Its signature must verify against
     # the certificate in etsi_lotl_signer; the national lists for the chosen two-letter
     # territories are then fetched from its signed pointers and each must verify against
@@ -143,11 +140,11 @@ class TrustSource(BaseModel):
 
     @model_validator(mode="after")
     def _validate_single_source(self) -> "TrustSource":
-        """Reject entries that set zero or several source keys, or a pin without a list."""
+        """Reject entries that set zero or several source keys, or list options without a list."""
         if self.etsi_xml_sha256 is not None and self.etsi_xml is None:
             raise ValueError("etsi_xml_sha256 can only be used together with etsi_xml")
-        if self.etsi_xml_signer is not None and self.etsi_xml is None:
-            raise ValueError("etsi_xml_signer can only be used together with etsi_xml")
+        if self.etsi_xml_signers is not None and self.etsi_xml is None:
+            raise ValueError("etsi_xml_signers can only be used together with etsi_xml")
         if self.etsi_lotl is None:
             if self.etsi_lotl_signer is not None or self.etsi_lotl_territories is not None:
                 raise ValueError(

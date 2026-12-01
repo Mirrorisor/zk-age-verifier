@@ -2,6 +2,7 @@
 
 ## Unreleased (fork)
 
+- Fork: merged upstream #92 to #96. The fork's `etsi_xml_signer` (one certificate) is replaced by upstream's `etsi_xml_signers` (a PEM file or directory of authorised signers); configs that used `etsi_xml_signer` must rename it. The `etsi_xml_not_pinned` warning is replaced by upstream's `etsi_xml_signature_not_checked`, which still carries the file's SHA-256 for pinning with the fork's `etsi_xml_sha256`.
 - Fork only: the image installs Debian's security updates when built, so fixes published after the pinned base image (such as libpam CVE-2025-6020, found by the weekly Audit) are included.
 - Fork only: the image is now built on a pinned `python:3.11-slim-bookworm` (3.11.18) and no longer ships pip, setuptools or wheel, whose vendored packages had known vulnerabilities (jaraco.context CVE-2026-23949, wheel CVE-2026-24049); the service never used them. A new `Audit` workflow runs pip-audit on the locked runtime dependencies and Trivy on the built image on every push and weekly, failing on a fixable high or critical finding.
 - Fork only: `--check-vical VICAL --vical-signer PEM` checks a VICAL (path or https URL) without a configuration or a running service. It reports each check (signer, signature, `nextUpdate`, `notAfter`), the provider and issue, and every listed issuer with its country, authority, document types and expiry, then `TRUSTED` or `NOT TRUSTED` (exit 0, 1, or 2 if a file cannot be read). `--config` is now only required to serve or for `--check-cert`.
@@ -26,6 +27,9 @@
 
 ## Unreleased
 
+- An `etsi_xml` trust source takes an optional `etsi_xml_signers`: a PEM file or directory of the certificates authorised to sign the list. The list's XML signature must verify against one of them, and anchors are read only from the signed content. Without it, `etsi_xml_signature_not_checked` is logged (#94).
+- **BACKWARDS INCOMPATIBLE:** An `etsi_xml` list whose `NextUpdate` has passed is refused at startup; a list without a `NextUpdate` loads with an `etsi_xml_no_next_update` warning (#94).
+- New dependency: `signxml`, for the XML signature check (#94).
 - **BACKWARDS INCOMPATIBLE:** A trust anchor outside its own validity period no longer vouches for the certificates it issued, where only the presented certificate's dates were checked (#92).
 - **BACKWARDS INCOMPATIBLE:** An `etsi_xml` trust source now takes anchors only from services of type `http://trust.tech.ec.europa.eu/lists/age-verification/service-type/paa`, where it took them from services of every type (#88).
 - The `etsi_service_skipped` log line now includes the service type (#88).
