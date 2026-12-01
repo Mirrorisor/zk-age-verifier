@@ -2,6 +2,7 @@
 
 ## Unreleased (fork)
 
+- Fork only: the image installs Debian's security updates when built, so fixes published after the pinned base image (such as libpam CVE-2025-6020, found by the weekly Audit) are included.
 - Fork only: the image is now built on a pinned `python:3.11-slim-bookworm` (3.11.18) and no longer ships pip, setuptools or wheel, whose vendored packages had known vulnerabilities (jaraco.context CVE-2026-23949, wheel CVE-2026-24049); the service never used them. A new `Audit` workflow runs pip-audit on the locked runtime dependencies and Trivy on the built image on every push and weekly, failing on a fixable high or critical finding.
 - Fork only: `--check-vical VICAL --vical-signer PEM` checks a VICAL (path or https URL) without a configuration or a running service. It reports each check (signer, signature, `nextUpdate`, `notAfter`), the provider and issue, and every listed issuer with its country, authority, document types and expiry, then `TRUSTED` or `NOT TRUSTED` (exit 0, 1, or 2 if a file cannot be read). `--config` is now only required to serve or for `--check-cert`.
 - Fork only: a VICAL signer issued by the configured `vical_signer` must carry the VICAL signer extended key usage (`1.0.18013.5.1.8`), so no other certificate from the same root can sign a VICAL. A signer configured directly is trusted as it is.
