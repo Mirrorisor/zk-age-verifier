@@ -376,6 +376,9 @@ _AGE_ATTESTATION_SERVICE_TYPE = (
     "http://trust.tech.ec.europa.eu/lists/age-verification/service-type/paa"
 )
 
+_FETCH_TIMEOUT_SECONDS = 30
+_MAX_LIST_BYTES = 16 * 1024 * 1024
+
 
 def _load_etsi_xml(
     location: str, pinned_sha256: str | None = None, signers: str | None = None
@@ -418,17 +421,25 @@ def _fetch(location: str) -> bytes:
     Raises:
         ConfigError: The location is an ``http`` URL (a trust list fetched over plain
             http can be replaced in transit, so only ``https`` URLs and local file paths
-            are accepted), or it cannot be read: no network, no such file.
+            are accepted), or it cannot be read: no network, no such file, an ``https``
+            list not fetched within the timeout or larger than 16 MiB.
     """
     scheme = urlsplit(location).scheme
     if scheme == "http":
         raise ConfigError(
             f"trust source url uses scheme {scheme!r}; https or a file path is required"
         )
+    if scheme == "https":
+        try:
+            # Operator-configured startup fetch, so S310 (URL scheme audit) does not apply.
+            with urlopen(location, timeout=_FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310
+                data = bytes(response.read(_MAX_LIST_BYTES + 1))
+        except OSError as exc:
+            raise ConfigError(f"cannot fetch trust list {location}: {exc}") from exc
+        if len(data) > _MAX_LIST_BYTES:
+            raise ConfigError(f"trust list {location} is larger than {_MAX_LIST_BYTES} bytes")
+        return data
     try:
-        if scheme == "https":
-            with urlopen(location) as response:  # noqa: S310 - operator-configured startup fetch
-                return bytes(response.read())
         return Path(location).read_bytes()
     except OSError as exc:
         raise ConfigError(f"cannot read trust list {location}: {exc}") from exc

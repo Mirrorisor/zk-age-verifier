@@ -65,10 +65,10 @@ def _serve(monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> list[str
         def __exit__(self, *_: object) -> None:
             return None
 
-        def read(self) -> bytes:
+        def read(self, limit: int = -1) -> bytes:
             return self.data
 
-    def urlopen(url: str) -> _Response:
+    def urlopen(url: str, timeout: float) -> _Response:
         asked.append(url)
         if url not in files:
             raise OSError("no route to host")
@@ -304,7 +304,7 @@ def test_a_national_list_that_cannot_be_fetched_stops_startup_cleanly(
     lotl_signer, ee_signer = _Signer(tmp_path, "lotl"), _Signer(tmp_path, "ee")
     pointer = _pointer("EE", EE_URL, [ee_signer.cert])
     _serve(monkeypatch, {LOTL_URL: lotl_signer.sign(_lotl(pointer))})  # EE_URL is unreachable
-    with pytest.raises(ConfigError, match="cannot read trust list .*no route to host"):
+    with pytest.raises(ConfigError, match="cannot fetch trust list .*no route to host"):
         load_anchors([_source(tmp_path, lotl_signer, "EE")])
 
 
