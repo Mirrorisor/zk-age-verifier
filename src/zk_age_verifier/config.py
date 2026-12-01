@@ -101,9 +101,11 @@ class TrustSource(BaseModel):
 
     @model_validator(mode="after")
     def _validate_single_source(self) -> "TrustSource":
-        """Reject entries that set zero or several source keys, or signers without a list."""
+        """Reject entries that set zero or several source keys, or empty or listless signers."""
         if self.etsi_xml_signers is not None and self.etsi_xml is None:
             raise ValueError("etsi_xml_signers can only be used together with etsi_xml")
+        if self.etsi_xml_signers == "":
+            raise ValueError("etsi_xml_signers must name a PEM file or directory")
         set_keys = [
             key
             for key, value in (("pem", self.pem), ("etsi_xml", self.etsi_xml))

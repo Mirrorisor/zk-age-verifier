@@ -16,10 +16,11 @@ trusted by its path or URL alone, and a warning says so.
 import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import cast
+from typing import IO, NoReturn, cast
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
 import structlog
@@ -27,9 +28,6 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
-from lxml.etree import LxmlError
-from signxml.exceptions import SignXMLException
-from signxml.verifier import SignatureConfiguration, XMLVerifier
 
 from zk_age_verifier.config import ConfigError, TrustSource
 
@@ -280,6 +278,23 @@ _FETCH_TIMEOUT_SECONDS = 30
 _MAX_LIST_BYTES = 16 * 1024 * 1024
 
 
+class _RedirectRefused(HTTPRedirectHandler):
+    """Raises ``ConfigError`` for every redirect response, naming both addresses."""
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> NoReturn:
+        """Refuse the redirect from the requested address to ``newurl``."""
+        fp.close()
+        raise ConfigError(f"trust list {req.full_url} redirected ({code}) to {newurl}; refusing")
+
+
 def _load_etsi_xml(location: str, signers: str | None = None) -> list[x509.Certificate]:
     """Load the certificates of active age-attestation services from an ETSI list at a path or URL.
 
@@ -291,10 +306,11 @@ def _load_etsi_xml(location: str, signers: str | None = None) -> list[x509.Certi
     Raises:
         ConfigError: The location is an ``http`` URL. A trust list fetched
             over plain http can be replaced in transit, so only ``https``
-            URLs and local file paths are accepted. Also raised when the signer
-            certificates cannot be read, the signature does not verify against any
-            of them, the list is past its ``NextUpdate``, or an ``https``
-            list cannot be fetched within the timeout or is larger than 16 MiB.
+            URLs and local file paths are accepted. Also raised when the URL
+            answers with a redirect, the signer certificates cannot be read, the
+            signature does not verify against any of them, the list is past its
+            ``NextUpdate``, or an ``https`` list cannot be fetched within the
+            timeout or is larger than 16 MiB.
     """
     scheme = urlsplit(location).scheme
     if scheme == "http":
@@ -304,7 +320,8 @@ def _load_etsi_xml(location: str, signers: str | None = None) -> list[x509.Certi
     if scheme == "https":
         try:
             # Operator-configured startup fetch, so S310 (URL scheme audit) does not apply.
-            with urlopen(location, timeout=_FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310
+            opener = build_opener(_RedirectRefused)
+            with opener.open(location, timeout=_FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310
                 data = response.read(_MAX_LIST_BYTES + 1)
         except OSError as exc:
             raise ConfigError(f"cannot fetch trust list {location}: {exc}") from exc
@@ -394,8 +411,13 @@ def _verified_list(
 
     Raises:
         ConfigError: The signature does not verify against any of ``signers``, or no
-            verified reference covers the whole list.
+            verified reference covers the whole list. A failed check names each of
+            ``signers`` that is outside its validity period.
     """
+    from lxml.etree import LxmlError
+    from signxml.exceptions import SignXMLException
+    from signxml.verifier import SignatureConfiguration, XMLVerifier
+
     failure: Exception | None = None
     for signer in signers:
         try:
@@ -420,7 +442,28 @@ def _verified_list(
         raise ConfigError(
             f"trust list {location} is signed, but no signed part covers the whole list"
         )
-    raise ConfigError(f"trust list {location} failed its signature check: {failure}") from failure
+    message = "; ".join(
+        [f"trust list {location} failed its signature check: {failure}", *_out_of_date(signers)]
+    )
+    raise ConfigError(message) from failure
+
+
+def _out_of_date(signers: list[x509.Certificate]) -> list[str]:
+    """One phrase per named signer certificate outside its validity period now."""
+    now = datetime.now(UTC)
+    phrases = []
+    for signer in signers:
+        subject = signer.subject.rfc4514_string()
+        if now < signer.not_valid_before_utc:
+            phrases.append(
+                f"named signer {subject} is not valid before "
+                f"{signer.not_valid_before_utc.isoformat()}"
+            )
+        elif now > signer.not_valid_after_utc:
+            phrases.append(
+                f"named signer {subject} expired {signer.not_valid_after_utc.isoformat()}"
+            )
+    return phrases
 
 
 def _check_next_update(root: ElementTree.Element, location: str) -> None:

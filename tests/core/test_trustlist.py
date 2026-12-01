@@ -1,6 +1,10 @@
 import base64
+import re
 from datetime import UTC, datetime, timedelta, tzinfo
+from http.client import HTTPMessage
 from pathlib import Path
+from typing import IO, cast
+from urllib.request import HTTPRedirectHandler, Request
 
 import pytest
 from cryptography import x509
@@ -57,6 +61,7 @@ def _cert(
     signer: ec.EllipticCurvePrivateKey,
     *,
     ca: bool = False,
+    not_before: datetime | None = None,
     not_after: datetime | None = None,
     key_usage: x509.KeyUsage | None = None,
     with_key_usage: bool = True,
@@ -68,7 +73,7 @@ def _cert(
         .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]))
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(NOW - timedelta(days=1))
+        .not_valid_before(not_before or NOW - timedelta(days=1))
         .not_valid_after(not_after or NOW + timedelta(days=365))
     )
     if with_key_usage:
@@ -410,55 +415,134 @@ def test_etsi_xml_path_source(tmp_path: Path) -> None:
     assert anchors.resolve(anchor)
 
 
-def test_etsi_xml_url_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class _Closable:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize(
+    "target", ["http://tsl.example.net/list.xml", "https://tsl.example.net/list.xml"]
+)
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_etsi_xml_redirect_refused(status: int, target: str) -> None:
+    location = "https://tsl.example.org/list.xml"
+    body = _Closable()
+    with pytest.raises(
+        ConfigError, match=re.escape(f"trust list {location} redirected ({status}) to {target}")
+    ):
+        trustlist._RedirectRefused().redirect_request(
+            Request(location), cast(IO[bytes], body), status, "Moved", HTTPMessage(), target
+        )
+    assert body.closed
+
+
+class _Fetch:
+    """Stand-in for ``build_opener``: records the fetch, serves ``body`` or raises ``error``."""
+
+    def __init__(self, body: bytes = b"", error: Exception | None = None) -> None:
+        self.body = body
+        self.error = error
+        self.handlers: tuple[type[HTTPRedirectHandler], ...] = ()
+        self.timeout: float | None = None
+        self.read_size: int | None = None
+
+    def __call__(self, *handlers: type[HTTPRedirectHandler]) -> "_Fetch":
+        self.handlers = handlers
+        return self
+
+    def open(self, url: str, timeout: float) -> "_Fetch":
+        self.timeout = timeout
+        if self.error is not None:
+            raise self.error
+        return self
+
+    def __enter__(self) -> "_Fetch":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self, size: int) -> bytes:
+        self.read_size = size
+        return self.body[:size]
+
+
+URL = "https://tsl.example.org/list.xml"
+
+
+def test_etsi_xml_url_source(monkeypatch: pytest.MonkeyPatch) -> None:
     anchor = _self_signed()
-    xml = _etsi_xml(anchor)
-
-    class _Response:
-        def __enter__(self) -> "_Response":
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            return None
-
-        def read(self, limit: int) -> bytes:
-            return xml[:limit]
-
-    def fake_urlopen(url: str, timeout: float) -> _Response:
-        assert timeout == trustlist._FETCH_TIMEOUT_SECONDS
-        return _Response()
-
-    monkeypatch.setattr(trustlist, "urlopen", fake_urlopen)
-    anchors = load_anchors([TrustSource(etsi_xml="https://tsl.example.org/list.xml")])
+    fetch = _Fetch(_etsi_xml(anchor))
+    monkeypatch.setattr(trustlist, "build_opener", fetch)
+    anchors = load_anchors([TrustSource(etsi_xml=URL)])
     assert anchors.resolve(anchor)
+    assert fetch.timeout == trustlist._FETCH_TIMEOUT_SECONDS
+
+
+def test_etsi_xml_url_fetched_without_following_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetch = _Fetch(_etsi_xml(_self_signed()))
+    monkeypatch.setattr(trustlist, "build_opener", fetch)
+    load_anchors([TrustSource(etsi_xml=URL)])
+    assert fetch.handlers == (trustlist._RedirectRefused,)
+
+
+def test_etsi_xml_url_redirect_error_reaches_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = "http://tsl.example.net/list.xml"
+
+    class _Redirecting(_Fetch):
+        def open(self, url: str, timeout: float) -> "_Fetch":
+            (handler,) = self.handlers
+            body = cast(IO[bytes], _Closable())
+            handler().redirect_request(Request(url), body, 302, "Found", HTTPMessage(), target)
+            raise AssertionError("the handler let the redirect through")
+
+    monkeypatch.setattr(trustlist, "build_opener", _Redirecting())
+    with pytest.raises(ConfigError) as raised:
+        load_anchors([TrustSource(etsi_xml=URL)])
+    assert str(raised.value) == f"trust list {URL} redirected (302) to {target}; refusing"
 
 
 def test_etsi_xml_url_that_cannot_be_fetched_is_a_config_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def stalled(url: str, timeout: float) -> object:
-        raise TimeoutError("timed out")
-
-    monkeypatch.setattr(trustlist, "urlopen", stalled)
+    monkeypatch.setattr(trustlist, "build_opener", _Fetch(error=TimeoutError("timed out")))
     with pytest.raises(ConfigError, match="cannot fetch trust list"):
-        load_anchors([TrustSource(etsi_xml="https://tsl.example.org/list.xml")])
+        load_anchors([TrustSource(etsi_xml=URL)])
 
 
 def test_etsi_xml_url_larger_than_the_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Huge:
-        def __enter__(self) -> "_Huge":
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            return None
-
-        def read(self, limit: int) -> bytes:
-            return b"x" * limit
-
-    monkeypatch.setattr(trustlist, "urlopen", lambda url, timeout: _Huge())
+    monkeypatch.setattr(trustlist, "build_opener", _Fetch(b"x" * 100))
     monkeypatch.setattr(trustlist, "_MAX_LIST_BYTES", 10)
     with pytest.raises(ConfigError, match="larger than 10 bytes"):
-        load_anchors([TrustSource(etsi_xml="https://tsl.example.org/list.xml")])
+        load_anchors([TrustSource(etsi_xml=URL)])
+
+
+def test_etsi_xml_url_of_exactly_the_limit_loads(monkeypatch: pytest.MonkeyPatch) -> None:
+    anchor = _self_signed()
+    xml = _etsi_xml(anchor)
+    monkeypatch.setattr(trustlist, "build_opener", _Fetch(xml))
+    monkeypatch.setattr(trustlist, "_MAX_LIST_BYTES", len(xml))
+    assert load_anchors([TrustSource(etsi_xml=URL)]).resolve(anchor)
+
+
+def test_etsi_xml_url_one_byte_over_the_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    xml = _etsi_xml(_self_signed())
+    monkeypatch.setattr(trustlist, "build_opener", _Fetch(xml))
+    monkeypatch.setattr(trustlist, "_MAX_LIST_BYTES", len(xml) - 1)
+    with pytest.raises(ConfigError, match=f"larger than {len(xml) - 1} bytes"):
+        load_anchors([TrustSource(etsi_xml=URL)])
+
+
+def test_etsi_xml_url_read_is_capped_one_byte_over_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetch = _Fetch(_etsi_xml(_self_signed()))
+    monkeypatch.setattr(trustlist, "build_opener", fetch)
+    load_anchors([TrustSource(etsi_xml=URL)])
+    assert fetch.read_size == trustlist._MAX_LIST_BYTES + 1
 
 
 def test_etsi_xml_ignores_signer_and_history_certificates(tmp_path: Path) -> None:

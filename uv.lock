@@ -2186,7 +2186,7 @@ requires-dist = [
     { name = "pydantic-settings" },
     { name = "pyhpke", specifier = ">=0.6.5" },
     { name = "pylongfellow", specifier = "==0.8.0" },
-    { name = "signxml", specifier = ">=5.2" },
+    { name = "signxml", specifier = ">=5.3" },
     { name = "structlog" },
 ]
 
