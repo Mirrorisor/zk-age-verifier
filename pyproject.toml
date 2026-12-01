@@ -33,7 +33,7 @@ dependencies = [
     "pydantic-settings",
     "pyhpke>=0.6.5",
     "pylongfellow==0.8.0",
-    "signxml>=5.2",
+    "signxml>=5.3",
     "structlog",
 ]
 

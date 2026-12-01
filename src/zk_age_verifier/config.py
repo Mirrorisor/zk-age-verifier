@@ -145,6 +145,8 @@ class TrustSource(BaseModel):
             raise ValueError("etsi_xml_sha256 can only be used together with etsi_xml")
         if self.etsi_xml_signers is not None and self.etsi_xml is None:
             raise ValueError("etsi_xml_signers can only be used together with etsi_xml")
+        if self.etsi_xml_signers == "":
+            raise ValueError("etsi_xml_signers must name a PEM file or directory")
         if self.etsi_lotl is None:
             if self.etsi_lotl_signer is not None or self.etsi_lotl_territories is not None:
                 raise ValueError(

@@ -40,24 +40,27 @@ The verifier reads a TOML file with two tables, `[service]` and `[trust]`, passe
 or `vical`:
 
 - `pem` — a PEM file, or a directory whose `*.pem` files are all loaded.
-- `etsi_xml` — an ETSI trusted list, path or URL. The certificates in the
-  `ServiceDigitalIdentity` of each active age-attestation service become anchors. An
-  age-attestation service has the service type
+- `etsi_xml` — an ETSI trusted list, path or URL. An `https` URL that answers with a
+  redirect fails startup. The certificates in the `ServiceDigitalIdentity` of each active
+  age-attestation service become anchors. An age-attestation service has the service type
   `http://trust.tech.ec.europa.eu/lists/age-verification/service-type/paa` (EU Age
   Verification Trusted List). Active statuses are `granted` and `recognisedatnationallevel`
   (ETSI TS 119 612) and `recognized` (EU Age Verification Trusted List). A service of any
   other type or status is skipped and logged as `etsi_service_skipped` with its service type
-  and status. A list whose `NextUpdate` has passed is refused; one without a `NextUpdate`
-  loads with an `etsi_xml_no_next_update` warning.
-  - `etsi_xml_signers` (optional) — a PEM file, or a directory of `*.pem` files, holding
-    the certificates authorised to sign the list. The list's XML signature must then verify
-    against one of them, and anchors are read only from the signed content; otherwise
-    startup stops. For the EU Age Verification Trusted List these are the EU/EEA list of
-    trusted lists (LOTL) signing certificates, which the list also names in its
-    `PointersToOtherTSL`. Get them from a source you trust rather than from the list itself.
-    The acceptance (test) list is signed by a certificate outside that set, so a deployment
-    that tests against it names that certificate. Without `etsi_xml_signers` the signature
-    is not checked and `etsi_xml_signature_not_checked` is logged.
+  and status. A list whose `NextUpdate` has passed is refused. The `NextUpdate` is checked
+  when the service starts. A list without a `NextUpdate` loads with an
+  `etsi_xml_no_next_update` warning.
+  - `etsi_xml_signers` (optional) — a PEM file or a directory of `*.pem` files holding the
+    certificates authorised to sign the list. An empty value fails startup. The list's XML
+    signature must verify against one of these certificates, or startup fails. Anchors are
+    read only from the signed content of the list. For the EU Age Verification Trusted
+    List, the authorised certificates are the signing certificates of the EU/EEA list of
+    trusted lists (LOTL). The list also names them in its `PointersToOtherTSL`.
+    Certificates copied from there come from the list under check. The acceptance (test)
+    list is signed by a certificate outside the LOTL set. Loading the acceptance list
+    requires that certificate in `etsi_xml_signers`. Without `etsi_xml_signers`, the list
+    loads without a signature check. The `etsi_xml_signature_not_checked` warning is
+    logged in that case.
   - `etsi_xml_sha256` (optional, fork only) — the SHA-256 of the file you reviewed, in hex.
     Any other content is refused. The `etsi_xml_signature_not_checked` warning shows the
     digest to pin.

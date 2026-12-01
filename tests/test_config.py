@@ -292,6 +292,14 @@ def test_bad_trust_source(kwargs: dict[str, object]) -> None:
         TrustSource(**kwargs)
 
 
+def test_empty_etsi_xml_signers_rejected(tmp_path: Path) -> None:
+    body = BASE_CONFIG.replace(
+        '{ pem = "/etc/anchors" }', '{ etsi_xml = "/etc/list.xml", etsi_xml_signers = "" }'
+    )
+    with pytest.raises(ConfigError, match="etsi_xml_signers must name a PEM file or directory"):
+        load_config(_write(tmp_path, body))
+
+
 def test_empty_sources_rejected() -> None:
     with pytest.raises(ValidationError):
         Config.model_validate(

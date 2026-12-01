@@ -68,13 +68,14 @@ def _serve(monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> list[str
         def read(self, limit: int = -1) -> bytes:
             return self.data
 
-    def urlopen(url: str, timeout: float) -> _Response:
-        asked.append(url)
-        if url not in files:
-            raise OSError("no route to host")
-        return _Response(files[url])
+    class _Opener:
+        def open(self, url: str, timeout: float) -> _Response:
+            asked.append(url)
+            if url not in files:
+                raise OSError("no route to host")
+            return _Response(files[url])
 
-    monkeypatch.setattr(trustlist, "urlopen", urlopen)
+    monkeypatch.setattr(trustlist, "build_opener", lambda *_handlers: _Opener())
     return asked
 
 
